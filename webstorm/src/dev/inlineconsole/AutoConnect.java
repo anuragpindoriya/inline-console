@@ -162,10 +162,11 @@ final class AutoConnect {
         String nextHooked = withLine(next, cjs, false);
         check(nextHooked != null && nextHooked.startsWith("#!/usr/bin/env node\n\"use strict\";\n" + cjs + "Object."), "goes after \"use strict\"");
         check(next.equals(withLine(nextHooked, null, false)), "removing restores Next's entry exactly");
+        Origins.selfCheck();
         System.out.println("ok");
     }
 
-    private static void check(boolean ok, String what) {
+    static void check(boolean ok, String what) {
         if (!ok) throw new AssertionError(what);
     }
 

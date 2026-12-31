@@ -65,8 +65,12 @@ public final class LogStore implements Disposable {
     private static final int MAX_HISTORY = 5000;
     private static final int MAX_PER_LINE = 50;
     private static final int MAX_REPEATS_SHOWN = 3;
+    private static final int MAX_BODY = 32 * 1024 * 1024; // bytes per batch; real ones are far smaller
+    private static final int MAX_BLOCKED_SHOWN = 10;
 
     private final Map<String, Integer> problemCounts = new ConcurrentHashMap<>();
+    private final Set<String> appOrigins = ConcurrentHashMap.newKeySet(); // from dev servers, see Origins
+    private final Set<String> blockedOrigins = ConcurrentHashMap.newKeySet();
 
     // file key -> line -> recent entries, oldest first
     private final Map<String, Map<Integer, ArrayDeque<Entry>>> latest = new ConcurrentHashMap<>();
@@ -221,17 +225,7 @@ public final class LogStore implements Disposable {
     private void handle(HttpExchange exchange) {
         int code = 204;
         try {
-            if ("POST".equals(exchange.getRequestMethod())) {
-                String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                for (JsonElement element : JsonParser.parseString(body).getAsJsonArray()) {
-                    try {
-                        add(parse(element.getAsJsonObject()));
-                    } catch (RuntimeException e) {
-                        code = 400;
-                        problem("skipped a log entry it couldn't read", e);
-                    }
-                }
-            }
+            if ("POST".equals(exchange.getRequestMethod())) code = receive(exchange);
         } catch (Throwable e) {
             code = 400;
             problem("skipped a batch of logs that wasn't valid JSON", e);
@@ -243,6 +237,36 @@ public final class LogStore implements Disposable {
             }
             exchange.close();
         }
+    }
+
+    private int receive(HttpExchange exchange) throws IOException {
+        // browsers always put the page's origin on a POST; dev servers and Node apps send none
+        String origin = exchange.getRequestHeaders().getFirst("Origin");
+        if (origin == null) {
+            String own = exchange.getRequestHeaders().getFirst("X-Inline-Console-Origins");
+            if (own != null) appOrigins.addAll(List.of(own.split(",")));
+        } else if (!Origins.allowed(origin, appOrigins)) {
+            if (blockedOrigins.size() < MAX_BLOCKED_SHOWN && blockedOrigins.add(origin)) {
+                problem("ignored logs from a web page at " + origin + ". If that is your Next.js app, make sure its host"
+                        + " is in allowedDevOrigins in next.config and the dev server was restarted since", null);
+            }
+            return 403;
+        }
+        byte[] body = exchange.getRequestBody().readNBytes(MAX_BODY + 1);
+        if (body.length > MAX_BODY) {
+            problem("skipped a batch of logs larger than " + MAX_BODY / (1024 * 1024) + " MB", null);
+            return 413;
+        }
+        int code = 204;
+        for (JsonElement element : JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonArray()) {
+            try {
+                add(parse(element.getAsJsonObject()));
+            } catch (RuntimeException e) {
+                code = 400;
+                problem("skipped a log entry it couldn't read", e);
+            }
+        }
+        return code;
     }
 
     private void add(Entry entry) {

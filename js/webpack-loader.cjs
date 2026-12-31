@@ -55,7 +55,7 @@ module.exports = function inlineConsoleLoader(source) {
 function rewrite(file, source, root) {
   if (!file || /[\\/]node_modules[\\/]/.test(file) || file.startsWith(OWN_DIR)) return source;
   const { code: out, problem } = safeRewrite(source, (line) =>
-    `...(globalThis.__icAt?.(${JSON.stringify(file.replace(/\\/g, '/'))},${line})??[]),`);
+    `...(globalThis.__icAt?.(${JSON.stringify(file.replace(/\\/g, '/'))},${line})??[])`);
   if (problem) throw new Error(problem);
   if (!out) return source;
   if (!runtimeResolves(root)) {

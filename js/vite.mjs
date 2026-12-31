@@ -113,7 +113,7 @@ export default function inlineConsole(options = {}) {
         const lang = langOf(file);
         const parse = typeof this.parse === 'function' ? (c) => this.parse(c, { lang, jsx: lang.endsWith('x') }) : null;
         const { code: out, problem: why } = safeRewrite(code,
-          (line) => `...(globalThis.__icAt?.(${JSON.stringify(file)},${line})??[]),`, parse);
+          (line) => `...(globalThis.__icAt?.(${JSON.stringify(file)},${line})??[])`, parse);
         if (why) problem(`${file}: ${why}. Left this file untouched, so its console values won't show inline`);
         // only columns move (nothing crosses a line), so the existing line mapping stays valid
         return out ? { code: out, map: null } : undefined;

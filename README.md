@@ -22,7 +22,7 @@ Console Ninja only works in VS Code, so WebStorm users ended up running two edit
 
 ## Install
 
-You need WebStorm 2026.2 or newer.
+You need WebStorm 2026.2 or newer. Each release's title says which WebStorm it was built for.
 
 **1. Get the plugin zip**
 
@@ -42,6 +42,8 @@ This creates `webstorm\build\inline-console.zip`. The script finds your WebStorm
 **2. Install it in WebStorm**
 
 **Settings → Plugins → ⚙ → Install Plugin from Disk…** → pick the zip → restart WebStorm.
+
+You only do this once. After that, WebStorm offers new versions like any other plugin update. (Version 0.3.0 doesn't check for updates yet, so replace it by hand once.)
 
 **3. Run your app**
 
@@ -84,6 +86,7 @@ Also check:
 
 - **Start the dev server from the project folder.** Auto-connect only hooks the project root's `node_modules`. For a monorepo app in a subfolder, use the [manual setup](#manual-setup-optional).
 - **Lines marked `⚠ Inline Console problem`** in the tab explain anything that went wrong.
+- **"Ignored logs from a web page at …"** means your Next.js app is open on a host that isn't local. Add that host to `allowedDevOrigins` in `next.config` and restart the dev server.
 
 ## Manual setup (optional)
 
@@ -110,7 +113,7 @@ export default withInlineConsole({
 ## How it works
 
 - **Auto-connect.** The plugin adds one marked line to the entry file of Vite (`node_modules/vite/…/bin/vite.js`) or Next.js (`node_modules/next/dist/bin/next`). When the dev server starts, that line adds Inline Console to your config **in memory**. Your `vite.config` / `next.config` is never edited.
-- **Rewriting calls.** While serving your code, the dev server tags each `console.*` call with its file and line. The values travel to WebStorm on `127.0.0.1:47321`, and only on your machine.
+- **Rewriting calls.** While serving your code, the dev server tags each `console.*` call with its file and line. The values travel to WebStorm on `127.0.0.1:47321`, and only on your machine. WebStorm ignores logs sent by web pages, unless the page is on localhost, your local network or a host in your `allowedDevOrigins`.
 - **Dev only.** `vite build` and `next build` are never touched.
 - **Turning it off.** Click the ⚡ toggle in the Inline Console tab to remove the line from your projects, or set `INLINE_CONSOLE_AUTO=0` for one run.
 
@@ -128,6 +131,8 @@ A failure inside Inline Console never breaks, freezes or changes your app:
 
 - `.vue` and `.svelte` files aren't rewritten yet; `.js`, `.jsx`, `.ts` and `.tsx` are.
 - Next.js support has been tested on a fresh Next.js 16 app, not yet on a large real project.
+- In Next.js 14, uncaught browser errors show in the tool window without a line. They need Next.js 15.3 or newer.
+- Two overlapping `console` calls that `await` inside their arguments can swap lines if those arguments contain JSX or TypeScript-only syntax such as `as`.
 - Auto-connect needs Node 18.19+ or 20.6+.
 
 ## Contributing
@@ -162,7 +167,9 @@ cd js && node test.cjs          # self-checks for the npm package (prints "ok")
 
 1. Go to **Actions → Build plugin → Run workflow**.
 2. Enter a version, for example `0.2.0`.
-3. After a successful build, the workflow commits that version, tags it `v0.2.0`, and publishes a release with the zip attached.
+3. After a successful build, the workflow commits that version, tags it `v0.2.0`, and publishes a release with the zip attached. The release also carries `updatePlugins.xml`, which is how installed plugins find the update.
+
+**New WebStorm versions.** Every half hour, the **New WebStorm release** workflow checks whether JetBrains released a newer WebStorm than the one in `webstorm/WEBSTORM_VERSION`. If so, it builds the plugin against it and publishes a new release by itself. If the build fails, it opens an issue; close that issue to try again.
 
 ## Support the project
 

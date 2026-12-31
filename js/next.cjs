@@ -41,11 +41,16 @@ module.exports = function withInlineConsole(nextConfig = {}, options = {}) {
   return async (phase, context) => {
     const config = typeof nextConfig === 'function' ? await nextConfig(phase, context) : await nextConfig;
     if (phase !== 'phase-development-server' || wrapped.has(config)) return config;
-    require('./send.cjs').probe(options.auto ? 'next.js (auto)' : 'next.js');
+    const { PORT, probe, allowOrigins } = require('./send.cjs');
+    allowOrigins(config.allowedDevOrigins);
+    probe(options.auto ? 'next.js (auto)' : 'next.js');
 
     const userWebpack = config.webpack;
     const result = {
       ...config,
+      // Next writes these into the browser bundle, for runtime.browser.cjs
+      // ponytail: the app is the working directory; after `next dev <dir>` uncaught errors get a wrong path
+      env: { ...config.env, INLINE_CONSOLE_PORT: String(PORT), INLINE_CONSOLE_ROOT: process.cwd() },
       webpack(webpackConfig, options) {
         webpackConfig.module.rules.push({
           test: SOURCE, exclude: /[\\/]node_modules[\\/]/, enforce: 'pre', use: [LOADER],

@@ -32,11 +32,23 @@ function setStatus(next) {
   }
 }
 
+// Hosts besides localhost that the app is opened from (Next's allowedDevOrigins). WebStorm only takes
+// logs from pages on local hosts and on these, so other websites can't send it any. They go with every
+// batch, and with an empty one every 15 s, so WebStorm knows them again after a restart.
+function allowOrigins(origins) {
+  if (!Array.isArray(origins)) return;
+  hello.origins = origins.filter((o) => /^[\w.*-]+$/.test(o)).join(',');
+  if (hello.origins) hello.timer ??= setInterval(() => post('[]'), 15000).unref();
+}
+
 // Inline Console answers a batch with 204; anything else on the port doesn't count as connected.
 function post(body) {
   const req = http.request({
     host: '127.0.0.1', port: PORT, path: '/log', method: 'POST', agent: false,
-    headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+    headers: {
+      'content-type': 'application/json', 'content-length': Buffer.byteLength(body),
+      ...(hello.origins && { 'x-inline-console-origins': hello.origins }),
+    },
   }, (res) => {
     res.resume();
     setStatus(res.statusCode === 204 ? 'connected' : 'offline');
@@ -102,4 +114,4 @@ function flushSync(extra) {
 process.on('beforeExit', flush);
 process.on('exit', () => flushSync());
 
-module.exports = { send, flushSync, probe, reportProblem };
+module.exports = { PORT, send, flushSync, probe, reportProblem, allowOrigins };

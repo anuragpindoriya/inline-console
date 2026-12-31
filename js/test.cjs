@@ -6,7 +6,7 @@ const assert = require('assert');
 const { rewriteConsoleCalls } = require('./rewrite.cjs');
 const { originalLine } = require('./sourcemap.cjs');
 
-const mark = (code) => rewriteConsoleCalls(code, (line) => `@${line},`);
+const mark = (code) => rewriteConsoleCalls(code, (line) => `@${line}`);
 
 assert.strictEqual(mark('console.log(a)'), 'console.log(@1,a)');
 assert.strictEqual(mark('x;\n  console.warn( 1 )'), 'x;\n  console.warn(@2, 1 )');
@@ -22,6 +22,17 @@ assert.strictEqual(mark('a / b; console.log(a / b)'), 'a / b; console.log(@1,a /
 assert.strictEqual(mark("<p>Don't</p>\nconsole.warn(1)"), "<p>Don't</p>\nconsole.warn(@2,1)");
 assert.strictEqual(mark('myconsole.log(1); window.console.log(2); console.table(3)'), null);
 assert.strictEqual(mark('const f = () => { console.log({ a: 1 }) }'), 'const f = () => { console.log(@1,{ a: 1 }) }');
+
+// arguments that await: the location goes after them, once the arguments are known to be complete
+assert.strictEqual(mark('console.log(f(console.warn(1)), await g())'), 'console.log(f(console.warn(@1,1)), await g(),@1)');
+assert.strictEqual(mark('console.log(\n  await a,\n  b, // note )\n)'), 'console.log(\n  await a,\n  b, // note )\n@1)');
+assert.strictEqual(mark('console.log(")", /[)]/, `)${")"}`, [await x], (y) => { z(y) })'), 'console.log(")", /[)]/, `)${")"}`, [await x], (y) => { z(y) },@1)');
+assert.strictEqual(mark('console.log(await get<User>(id), a < b)'), 'console.log(await get<User>(id), a < b,@1)');
+// wherever the closing paren can't be proven right, the location goes first, where it is always safe
+for (const args of ['<b>:)</b>, await x', 'await x as Y', 'await done! / (a) / b', '(() => { if (1) /\\)/.test(await x) })()', 'await i++ / (b, c / 2)']) {
+  assert.strictEqual(mark(`f(console.log(${args}))`), `f(console.log(@1,${args}))`);
+}
+assert.ok(mark('return (\n <p>Call console.log( await</p><br/>\n);').includes('console.log(@2, await</p>'));
 
 // sourcemap: "AAAA;AACA" = gen line 1 -> src line 1, gen line 2 -> src line 2; ";;AAEA" = gen line 3 -> src line 3
 assert.strictEqual(originalLine({ mappings: 'AAAA;AACA' }, 2, 0), 2);
@@ -111,12 +122,12 @@ for (const [how, code, extra] of [
 // a rewrite is never allowed to break the file it touches
 const { safeRewrite } = require('./rewrite.cjs');
 const jsParse = (c) => new vm.Script(c);
-assert.strictEqual(safeRewrite('console.log(1)', (l) => `@${l},`, null).code, 'console.log(@1,1)');
-const broken = safeRewrite('console.log(1)', () => '"unclosed,', jsParse);
+assert.strictEqual(safeRewrite('console.log(1)', (l) => `@${l}`, null).code, 'console.log(@1,1)');
+const broken = safeRewrite('console.log(1)', () => '"unclosed', jsParse);
 assert.strictEqual(broken.code, null);
 assert.match(broken.problem, /would break/);
 // a parser that can't read the language at all (JSX here) doesn't block the rewrite
-assert.ok(safeRewrite('const a = <b/>; console.log(a)', () => '...[],', jsParse).code.includes('console.log(...[],a)'));
+assert.ok(safeRewrite('const a = <b/>; console.log(a)', () => '...[]', jsParse).code.includes('console.log(...[],a)'));
 
 // webpack/Turbopack loader, against a throwaway app that has the package installed
 const os = require('os');
@@ -146,6 +157,57 @@ const withInlineConsole = require('./next.cjs');
   assert.ok(webpackConfig.touched, 'user webpack() still runs');
   assert.strictEqual(webpackConfig.module.rules[0].enforce, 'pre');
   assert.ok(dev.turbopack.rules['*.tsx'].loaders[0].endsWith('webpack-loader.cjs'));
+  // the browser bundle is told the port and the app's folder; the app's own env stays
+  const withEnv = await withInlineConsole({ env: { MINE: 'x' } })('phase-development-server', {});
+  assert.deepStrictEqual(withEnv.env, { MINE: 'x', INLINE_CONSOLE_PORT: '9', INLINE_CONSOLE_ROOT: process.cwd() });
+
+  // Next.js browser runtime: posts to the configured port, and asks Next where an uncaught error came from
+  const { framesOf, absolute } = require('./next-frames.cjs');
+  assert.deepStrictEqual(framesOf(`Error: x (http://not/a/frame)
+    at onClick (webpack-internal:///(app-pages-browser)/./app/page.tsx:12:11)
+    at http://localhost:3000/_next/static/chunks/a%20b.js:3:4
+f@http://localhost:3000/c.js:5:6`).map((f) => [f.file, f.line1, f.column]), [
+    ['webpack-internal:///(app-pages-browser)/./app/page.tsx', 12, 11],
+    ['http://localhost:3000/_next/static/chunks/a%20b.js', 3, 4], ['http://localhost:3000/c.js', 5, 6]]);
+  assert.strictEqual(absolute('C:\\app\\web', '..\\ui\\x.tsx'), 'C:/app/ui/x.tsx');
+  assert.strictEqual(absolute('/app', './app/page.tsx'), '/app/app/page.tsx');
+  assert.strictEqual(absolute('C:\\', 'app\\page.tsx') + absolute('/', 'app/page.tsx'), 'C:/app/page.tsx/app/page.tsx');
+  const browserRuntime = async (answer, leave) => {
+    const posts = [];
+    let connected, pagehide;
+    const win = { __icConnect: (fn) => { connected = fn; }, addEventListener: (name, fn) => { if (name === 'pagehide') pagehide = fn; } };
+    const fetch = async (url, init) => {
+      if (url.includes('__nextjs')) return answer(url, JSON.parse(init.body));
+      posts.push({ url, entries: JSON.parse(init.body) });
+    };
+    const context = { window: win, console, fetch, setTimeout, process: { env: { INLINE_CONSOLE_PORT: '5000', INLINE_CONSOLE_ROOT: 'C:\\app', __NEXT_ROUTER_BASEPATH: '/base' } } };
+    const local = (name) => {
+      const module = { exports: {} };
+      if (name !== './client.browser.js') vm.runInNewContext(`(function (module, require) {${fs.readFileSync(path.join(__dirname, name), 'utf8')}\n})`, context)(module, local);
+      return module.exports;
+    };
+    local('./runtime.browser.cjs');
+    connected([{ text: 'log', file: 'C:/app/a.js', line: 1 }, { text: 'boom', stack: 'Error: boom\n    at f (http://localhost:3000/_next/x.js:9:9)' }]);
+    if (leave) pagehide();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(posts.every((p) => p.url === 'http://127.0.0.1:5000/log'), JSON.stringify(posts));
+    return posts.flatMap((p) => p.entries);
+  };
+  const frame = (at) => ({ status: 'fulfilled', value: { originalStackFrame: at } });
+  const mapped = await browserRuntime((url) => {
+    assert.strictEqual(url, '/base/__nextjs_original-stack-frames');
+    return { ok: true, json: async () => [{ status: 'rejected' }, frame({ file: 'node_modules/r/i.js', line1: 1, ignored: true }), frame({ file: 'app\\page.tsx', line1: 7 })] };
+  });
+  assert.deepStrictEqual([mapped[1].text, mapped[1].file, mapped[1].line], ['boom', 'C:/app/app/page.tsx', 7]);
+  // the page reloads before Next answers: the error is sent at once, and only once
+  const left = await browserRuntime(() => ({ ok: true, json: async () => [frame({ file: 'app/page.tsx', line1: 7 })] }), true);
+  assert.deepStrictEqual(left.map((e) => [e.text, e.line]), [['log', 1], ['boom', undefined]]);
+  // Next 15's field names; then a failing or missing endpoint, which must not lose the error
+  assert.strictEqual((await browserRuntime(() => ({ ok: true, json: async () => [frame({ file: 'app/page.tsx', lineNumber: 8 })] })))[1].line, 8);
+  for (const bad of [() => ({ ok: false }), () => { throw new Error('gone'); }, () => ({ ok: true, json: async () => ({ odd: 1 }) })]) {
+    const entries = await browserRuntime(bad);
+    assert.deepStrictEqual([entries.length, entries[1].text, entries[1].file], [2, 'boom', undefined]);
+  }
 
   // vite transform: rewrites normally, but leaves a file untouched if the result wouldn't parse
   const { pathToFileURL } = require('url');
@@ -172,6 +234,26 @@ const withInlineConsole = require('./next.cjs');
   assert.match(nodeRun.stdout, /from toJSON/);
   assert.doesNotMatch(nodeRun.stdout, /GETTER RAN/);
   assert.match(nodeRun.stdout, /fast/);
+
+  // overlapping calls that await inside their arguments each keep their own line
+  const overlap = rewriteConsoleCalls(`const wait = (ms) => new Promise((r) => setTimeout(r, ms, ms));
+    (async () => { console.log('A', await wait(20)); })();
+    (async () => { console.log('B', await wait(80)); })();`, (l) => `...(globalThis.__icAt?.("/x.js",${l})??[])`);
+  const received = await new Promise((resolve) => {
+    const got = [];
+    const server = require('http').createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; }).on('end', () => { got.push({ origins: req.headers['x-inline-console-origins'], entries: JSON.parse(body) }); res.writeHead(204).end(); });
+    }).listen(0, '127.0.0.1', () => {
+      require('child_process').execFile(process.execPath, ['-e', `
+        require(${JSON.stringify(path.join(__dirname, 'register.cjs'))});
+        require(${JSON.stringify(path.join(__dirname, 'send.cjs'))}).allowOrigins(['dev.example.com', '*.corp.example', 'b\\nad', 7]);
+        ${overlap}`], { env: { ...process.env, INLINE_CONSOLE_PORT: String(server.address().port) } },
+      (err) => { server.close(); resolve(err || got); });
+    });
+  });
+  assert.deepStrictEqual(received.flatMap((r) => r.entries).filter((e) => e.kind === 'log').map((e) => [e.text, e.line]), [['A 20', 2], ['B 80', 3]]);
+  assert.strictEqual(received.at(-1).origins, 'dev.example.com,*.corp.example,7');
 
   // terminal status lines: printed on changes only, and only Inline Console's 204 counts as connected
   // A child process probes a throwaway server three times: up, up again (no repeat line), then gone.

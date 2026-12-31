@@ -11,7 +11,7 @@
       Vite and Next.js projects connect with no config change (Auto-Connect, on by default in the tool window).
     ]]></description>
 
-    <!-- compiled against WebStorm 2026.2 (Java 25 bytecode) -->
+    <!-- the WebStorm in webstorm/WEBSTORM_VERSION, which this is compiled against (Java 25 bytecode) -->
     <idea-version since-build="262"/>
     <depends>com.intellij.modules.platform</depends>
 
@@ -19,6 +19,7 @@
         <editor.linePainter implementation="dev.inlineconsole.InlineLinePainter"/>
         <toolWindow id="Inline Console" anchor="bottom" icon="AllIcons.Debugger.Console"
                     factoryClass="dev.inlineconsole.LogToolWindowFactory"/>
+        <updateSettingsProvider implementation="dev.inlineconsole.UpdateAddress"/>
     </extensions>
 
     <applicationListeners>

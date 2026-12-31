@@ -1,0 +1,103 @@
+# Checks every half hour for a new WebStorm release. When there is one, builds the plugin against it and
+# publishes a new release (next patch version) through build.yml.
+# If that build fails, an issue is opened and that WebStorm version isn't tried again until the issue is closed.
+# GitHub runs this only on the default branch, may start it late, and turns it off after 60 days without
+# activity in a public repo (Actions → New WebStorm release → Enable workflow).
+name: New WebStorm release
+
+on:
+  schedule:
+    - cron: "7,37 * * * *" # off the hour, when GitHub's queue is shorter
+  workflow_dispatch:
+
+concurrency: webstorm-release # never two at once
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      webstorm: ${{ steps.check.outputs.webstorm }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }} # the branch as it is now: a run that waited must see the previous one's commit
+
+      - name: Look for a new WebStorm release
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(tr -d '[:space:]' < webstorm/WEBSTORM_VERSION)
+          feed='https://data.services.jetbrains.com/products/releases?code=WS&latest=true&type=release'
+          if ! latest=$(curl -sSfL --retry 3 --max-time 60 "$feed" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).WS[0].version'); then
+            echo "::warning::couldn't read JetBrains' release list; the next run tries again"
+            exit 0
+          fi
+          if ! [[ $latest =~ ^[0-9]{4}(\.[0-9]+){1,3}$ ]]; then
+            echo "::error::unexpected WebStorm version '$latest'"
+            exit 1
+          fi
+          newest=$(printf '%s\n' "$current" "$latest" | sort -V | tail -n 1)
+          if [[ $latest == "$current" || $newest != "$latest" ]]; then
+            echo "Built against WebStorm $current; the latest release is $latest. Nothing to do."
+            exit 0
+          fi
+
+          # the zip the build compiles against can appear a little after the release itself
+          zip="https://cache-redirector.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/webstorm/webstorm/$latest/webstorm-$latest.zip"
+          if ! curl -sSfIL --retry 3 --max-time 60 -o /dev/null "$zip"; then
+            echo "::warning::WebStorm $latest is out, but its build files aren't yet; the next run tries again"
+            exit 0
+          fi
+
+          failed=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json title --jq ".[] | select(.title == \"Build for WebStorm $latest failed\") | .title")
+          if [[ -n $failed ]]; then
+            echo "::warning::the build for WebStorm $latest failed before; close its issue to try again"
+            exit 0
+          fi
+
+          # the next patch version that isn't tagged yet
+          version=$(sed -n 's:.*<version>\([0-9]*\.[0-9]*\.[0-9]*\)</version>.*:\1:p' webstorm/resources/META-INF/plugin.xml)
+          IFS=. read -r major minor patch <<< "$version"
+          tags=$(git ls-remote --tags origin)
+          while patch=$((patch + 1)); grep -q "refs/tags/v$major\.$minor\.$patch$" <<< "$tags"; do :; done
+
+          echo "WebStorm $latest is out (built against $current): releasing $major.$minor.$patch"
+          echo "webstorm=$latest" >> "$GITHUB_OUTPUT"
+          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: check
+    if: needs.check.outputs.webstorm != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+      webstorm: ${{ needs.check.outputs.webstorm }}
+
+  report:
+    needs: [check, release]
+    if: failure() && needs.check.outputs.webstorm != ''
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEBSTORM: ${{ needs.check.outputs.webstorm }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "Build for WebStorm $WEBSTORM failed" --body "The automatic build for WebStorm $WEBSTORM didn't finish, so there may be no plugin release for it. If the compile step failed, the plugin probably uses something that WebStorm changed.
+
+          What went wrong: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          Close this issue to have the next check try again."
