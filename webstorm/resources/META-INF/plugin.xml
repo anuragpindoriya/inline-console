@@ -17,7 +17,7 @@
 
     <extensions defaultExtensionNs="com.intellij">
         <editor.linePainter implementation="dev.inlineconsole.InlineLinePainter"/>
-        <toolWindow id="Inline Console" anchor="bottom" icon="AllIcons.Debugger.Console"
+        <toolWindow id="Inline Console" anchor="bottom" icon="/icons/inlineConsole.svg"
                     factoryClass="dev.inlineconsole.LogToolWindowFactory"/>
         <updateSettingsProvider implementation="dev.inlineconsole.UpdateAddress"/>
     </extensions>
