@@ -11,6 +11,7 @@ import com.intellij.openapi.editor.event.EditorMouseEvent;
 import com.intellij.openapi.editor.event.EditorMouseEventArea;
 import com.intellij.openapi.editor.event.EditorMouseListener;
 import com.intellij.openapi.editor.event.EditorMouseMotionListener;
+import com.intellij.openapi.editor.colors.EditorFontType;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.openapi.fileTypes.FileTypeManager;
@@ -25,21 +26,21 @@ import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.CollectionListModel;
 import com.intellij.ui.EditorTextField;
+import com.intellij.ui.JBColor;
 import com.intellij.ui.OnePixelSplitter;
-import com.intellij.ui.ColoredListCellRenderer;
-import com.intellij.ui.SimpleTextAttributes;
+import com.intellij.ui.WindowMoveListener;
 import com.intellij.ui.awt.RelativePoint;
-import com.intellij.ui.render.RenderingUtil;
+import com.intellij.ui.components.ActionLink;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBList;
 import com.intellij.ui.components.JBScrollPane;
-import com.intellij.util.ui.JBDimension;
+import com.intellij.util.ui.JBFont;
 import com.intellij.util.ui.JBUI;
+import com.intellij.util.ui.NamedColorUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import javax.swing.AbstractAction;
-import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JList;
 import javax.swing.JPanel;
@@ -48,9 +49,12 @@ import javax.swing.ListCellRenderer;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.datatransfer.StringSelection;
@@ -58,7 +62,6 @@ import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.time.Instant;
 import java.util.List;
 import java.util.function.IntConsumer;
 import java.util.stream.Collectors;
@@ -90,7 +93,7 @@ final class ValuesPopup implements EditorMouseMotionListener, EditorMouseListene
     }
 
     // Mouse handlers run for every editor: any failure is reported, never thrown into the editor.
-    private static void guarded(String what, Runnable action) {
+    static void guarded(String what, Runnable action) {
         try {
             action.run();
         } catch (RuntimeException e) {
@@ -164,10 +167,16 @@ final class ValuesPopup implements EditorMouseMotionListener, EditorMouseListene
             public boolean getScrollableTracksViewportWidth() {
                 return true; // long rows get cut, so each row's delete button stays in view
             }
+
+            @Override
+            protected String itemToText(int index, LogStore.Entry e) {
+                return fullText(e); // what Ctrl+C copies
+            }
         };
         list.setExpandableItemsEnabled(false); // the full-row tooltip would cover the delete button
         RowRenderer rows = new RowRenderer();
         list.setCellRenderer(rows);
+        list.setFixedCellHeight(list.getFontMetrics(EditorFontType.getGlobalPlainFont()).getHeight() + JBUI.scale(8));
         JBLabel count = new JBLabel(countText(entries));
 
         // the store renumbers newer values after a delete, so the list is reloaded from it
@@ -182,6 +191,7 @@ final class ValuesPopup implements EditorMouseMotionListener, EditorMouseListene
             model.replaceAll(fresh);
             list.setSelectedIndex(Math.min(index, fresh.size() - 1));
             count.setText(countText(fresh));
+            count.setToolTipText(count.getText());
         });
         MouseAdapter deleteButtons = new MouseAdapter() {
             @Override
@@ -217,67 +227,68 @@ final class ValuesPopup implements EditorMouseMotionListener, EditorMouseListene
                 delete.accept(list.getSelectedIndex());
             }
         });
-        EditorTextField viewer = new EditorTextField(EditorFactory.getInstance().createDocument(""), project,
-                PlainTextFileType.INSTANCE, true, false);
-        viewer.addSettingsProvider(ed -> {
-            ed.setVerticalScrollbarVisible(true);
-            ed.setHorizontalScrollbarVisible(true);
-            ed.getSettings().setUseSoftWraps(true);
-            ed.getSettings().setLineNumbersShown(true);
-            ed.getSettings().setFoldingOutlineShown(true);
-        });
+        EditorTextField viewer = viewer(project);
         list.addListSelectionListener(ev -> guarded("show the selected value", () -> {
             LogStore.Entry selected = list.getSelectedValue();
-            if (!ev.getValueIsAdjusting() && selected != null) {
-                String text = fullText(selected);
-                viewer.setNewDocumentAndFileType(fileType(selected), EditorFactory.getInstance().createDocument(text));
-                scrollToTop(viewer);
-            }
+            if (!ev.getValueIsAdjusting() && selected != null) showIn(viewer, selected);
         }));
         list.setSelectedIndex(0);
 
-        JButton copy = new JButton("Copy");
-        copy.addActionListener(ev -> guarded("copy the value", () -> {
+        ActionLink copy = new ActionLink("Copy", (ActionEvent ev) -> guarded("copy the value", () -> {
             LogStore.Entry selected = list.getSelectedValue();
             if (selected != null) copy(fullText(selected));
         }));
-        JButton copyAll = new JButton("Copy all");
-        copyAll.addActionListener(ev -> guarded("copy all values", () -> copy(model.getItems().stream()
-                .map(e -> "// " + time(e) + "\n" + fullText(e))
+        ActionLink copyAll = new ActionLink("Copy all", (ActionEvent ev) -> guarded("copy all values", () -> copy(model.getItems().stream()
+                .map(e -> "// " + LogPanel.time(e) + "\n" + fullText(e))
                 .collect(Collectors.joining("\n\n")))));
-        JButton clear = new JButton("Clear line");
-        clear.setToolTipText("Remove every value logged at this line. The Inline Console tab keeps its log.");
-        clear.addActionListener(ev -> guarded("clear the line", () -> {
+        copyAll.setVisible(entries.size() > 1);
+        ActionLink clear = new ActionLink("Clear line", (ActionEvent ev) -> guarded("clear the line", () -> {
             store.clearLine(path, target.line());
             self.get().cancel();
         }));
+        clear.setToolTipText("Remove every value logged at this line. The Inline Console tab keeps its log.");
 
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, JBUI.scale(6), 0));
-        buttons.add(copy);
-        buttons.add(copyAll);
-        buttons.add(clear);
-        JPanel bottom = new JPanel(new BorderLayout());
-        bottom.setBorder(JBUI.Borders.empty(4, 8));
-        bottom.add(count, BorderLayout.WEST);
-        bottom.add(buttons, BorderLayout.EAST);
+        JBLabel name = LogPanel.plainLabel();
+        name.setText(target.file().getName() + ":" + target.line());
+        name.setFont(JBFont.label().asBold());
+        count.setToolTipText(count.getText());
+        count.setForeground(NamedColorUtil.getInactiveTextColor());
+        JPanel header = new JPanel(new BorderLayout(JBUI.scale(10), 0));
+        header.setBorder(JBUI.Borders.compound(JBUI.Borders.customLineBottom(JBColor.border()), JBUI.Borders.empty(6, 12)));
+        header.add(title(name, count), BorderLayout.CENTER);
+        header.add(links(copy, copyAll, clear), BorderLayout.EAST);
+        WindowMoveListener move = new WindowMoveListener(header);
+        move.installTo(header);
+        move.installTo(count); // its tooltip keeps the mouse from the header
 
-        OnePixelSplitter split = new OnePixelSplitter(true, 0.3f);
-        split.setFirstComponent(new JBScrollPane(list));
-        split.setSecondComponent(viewer);
+        // as big as its content needs, within limits: a single value gets no list, a short one no empty space
+        int width = JBUI.scale(640);
+        int listHeight = entries.size() == 1 ? 0 : list.getFixedCellHeight() * Math.min(entries.size(), MAX_ROWS_SHOWN) + JBUI.scale(4);
+        int columns = Math.max(1, width / Math.max(1, editor.getContentComponent().getFontMetrics(EditorFontType.getGlobalPlainFont()).charWidth('m')));
+        long lines = entries.stream().mapToLong(e -> fullText(e).lines().mapToLong(l -> 1 + l.length() / columns).sum()).max().orElse(1);
+        int viewerHeight = (int) Math.clamp(lines + 1, 3, MAX_LINES_SHOWN) * editor.getLineHeight();
+        JComponent content = viewer;
+        if (listHeight > 0) {
+            JBScrollPane rowsPane = new JBScrollPane(list);
+            rowsPane.setBorder(JBUI.Borders.empty());
+            OnePixelSplitter split = new OnePixelSplitter(true, (float) listHeight / (listHeight + viewerHeight));
+            split.setFirstComponent(rowsPane);
+            split.setSecondComponent(viewer);
+            content = split;
+        }
         JPanel panel = new JPanel(new BorderLayout());
-        panel.add(split, BorderLayout.CENTER);
-        panel.add(bottom, BorderLayout.SOUTH);
-        panel.setPreferredSize(new JBDimension(720, 420));
+        panel.add(header, BorderLayout.NORTH);
+        panel.add(content, BorderLayout.CENTER);
+        panel.setPreferredSize(new Dimension(width, header.getPreferredSize().height + listHeight + viewerHeight));
 
-        popup = JBPopupFactory.getInstance().createComponentPopupBuilder(panel, list)
-                .setTitle(target.file().getName() + ":" + target.line())
+        popup = JBPopupFactory.getInstance().createComponentPopupBuilder(panel, listHeight > 0 ? list : viewer)
                 .setResizable(true)
                 .setMovable(true)
                 .setRequestFocus(false)
                 .setCancelOnClickOutside(true)
                 .setCancelKeyEnabled(true)
                 .setCancelOnMouseOutCallback(ev -> !overLine(target, ev) && !nearPopup(target, panel, ev))
-                .setDimensionServiceKey(project, "InlineConsole.Values", false)
+                .setMinSize(JBUI.size(320, 120))
                 .createPopup();
         self.set(popup);
         popupKey = target.key();
@@ -289,40 +300,45 @@ final class ValuesPopup implements EditorMouseMotionListener, EditorMouseListene
     private static String countText(List<LogStore.Entry> entries) {
         int hits = entries.get(0).hits();
         return hits > entries.size()
-                ? "Latest " + entries.size() + " of " + hits + " values, newest first"
-                : entries.size() + (entries.size() == 1 ? " value" : " values, newest first");
+                ? "latest " + entries.size() + " of " + hits + " values, newest first"
+                : entries.size() == 1 ? LogPanel.time(entries.get(0)) : entries.size() + " values, newest first";
     }
+
+    private static final int MAX_ROWS_SHOWN = 5, MAX_LINES_SHOWN = 16; // before the list and the value scroll
 
     /** A value's row: its time and one-line text, then a delete button. */
     private static final class RowRenderer implements ListCellRenderer<LogStore.Entry> {
         static final int DELETE_WIDTH = 28; // icon plus padding, before scaling
-        private final ColoredListCellRenderer<LogStore.Entry> text = new ColoredListCellRenderer<>() {
-            @Override
-            protected void customizeCellRenderer(@NotNull JList<? extends LogStore.Entry> l, LogStore.Entry e, int index,
-                                                 boolean selected, boolean focused) {
-                append(time(e) + "   ", SimpleTextAttributes.GRAYED_ATTRIBUTES);
-                append(oneLine(e.text()));
-            }
-        };
+        private final JBLabel time = LogPanel.plainLabel();
+        private final JBLabel text = LogPanel.plainLabel();
         private final JBLabel delete = new JBLabel();
-        private final JPanel row = new JPanel(new BorderLayout());
+        private final JPanel row = new JPanel(new BorderLayout(JBUI.scale(10), 0));
         int hovered = -1; // row whose delete button is under the mouse
 
         RowRenderer() {
+            Font font = EditorFontType.getGlobalPlainFont();
+            time.setFont(font);
+            text.setFont(font);
+            time.setBorder(JBUI.Borders.emptyLeft(12));
             delete.setBorder(JBUI.Borders.empty(0, 6));
+            row.add(time, BorderLayout.WEST);
+            row.add(text, BorderLayout.CENTER);
+            row.add(delete, BorderLayout.EAST);
         }
 
         @Override
         public Component getListCellRendererComponent(JList<? extends LogStore.Entry> list, LogStore.Entry e, int index,
                                                       boolean selected, boolean focused) {
-            Component cell = text.getListCellRendererComponent(list, e, index, selected, focused);
-            row.removeAll();
-            row.add(cell, BorderLayout.CENTER);
-            row.add(delete, BorderLayout.EAST);
-            // from the list, not the cell: an unselected cell is see-through and still reports the last selected color
-            row.setBackground(RenderingUtil.getBackground(list, selected));
+            // always the quiet selection color: the popup opens on hover, it shouldn't shout
+            row.setBackground(JBUI.CurrentTheme.List.background(selected, false));
+            time.setText(LogPanel.time(e));
+            time.setForeground(NamedColorUtil.getInactiveTextColor());
+            text.setText(oneLine(e.text(), 160));
+            Color level = InlineLinePainter.color(e.kind());
+            text.setForeground(level != null ? level : JBUI.CurrentTheme.List.foreground(selected, false));
             delete.setIcon(index == hovered ? AllIcons.Actions.CloseHovered : AllIcons.Actions.Close);
             row.setToolTipText(index == hovered ? "Delete this value (Delete key)" : null);
+            row.getAccessibleContext().setAccessibleName(time.getText() + " " + text.getText());
             return row;
         }
     }
@@ -378,16 +394,50 @@ final class ValuesPopup implements EditorMouseMotionListener, EditorMouseListene
         return FileTypeManager.getInstance().getFileTypeByExtension(objects == e.values().size() ? "json" : "js");
     }
 
-    private static String time(LogStore.Entry e) {
-        return LogToolWindowFactory.TIME.format(Instant.ofEpochMilli(e.ts()));
+    static String oneLine(String text, int max) {
+        // cut before the regex too: a text can be huge, and this runs while painting
+        String line = (text.length() > max * 4 ? text.substring(0, max * 4) : text).replaceAll("\\s+", " ").trim();
+        return line.length() > max || text.length() > max * 4 ? line.substring(0, Math.min(max, line.length())) + "…" : line;
     }
 
-    private static String oneLine(String text) {
-        String line = text.replaceAll("\\s+", " ").trim();
-        return line.length() > 160 ? line.substring(0, 160) + "…" : line;
-    }
-
-    private static void copy(String text) {
+    static void copy(String text) {
         CopyPasteManager.getInstance().setContents(new StringSelection(text));
+    }
+
+    /** A name and a dim note after it; when space is short they get cut instead of running into the links. */
+    static JPanel title(JComponent name, JBLabel note) {
+        JPanel row = new JPanel(new BorderLayout(JBUI.scale(10), 0));
+        row.setOpaque(false);
+        row.add(name, BorderLayout.WEST);
+        row.add(note, BorderLayout.CENTER);
+        return row;
+    }
+
+    /** Text links in a row, e.g. Copy and Close. */
+    static JPanel links(ActionLink... links) {
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.RIGHT, JBUI.scale(12), 0));
+        row.setOpaque(false);
+        for (ActionLink link : links) row.add(link);
+        return row;
+    }
+
+    /** A read-only editor for a value in full; fill it with showIn. */
+    static EditorTextField viewer(Project project) {
+        EditorTextField viewer = new EditorTextField(EditorFactory.getInstance().createDocument(""), project,
+                PlainTextFileType.INSTANCE, true, false);
+        viewer.addSettingsProvider(ed -> {
+            ed.setVerticalScrollbarVisible(true);
+            ed.setHorizontalScrollbarVisible(true);
+            ed.setBorder(JBUI.Borders.empty(4, 8));
+            ed.getSettings().setUseSoftWraps(true);
+            ed.getSettings().setLineNumbersShown(false);
+            ed.getSettings().setFoldingOutlineShown(true);
+        });
+        return viewer;
+    }
+
+    static void showIn(EditorTextField viewer, LogStore.Entry entry) {
+        viewer.setNewDocumentAndFileType(fileType(entry), EditorFactory.getInstance().createDocument(fullText(entry)));
+        scrollToTop(viewer);
     }
 }

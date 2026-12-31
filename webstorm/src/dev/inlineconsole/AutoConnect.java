@@ -163,6 +163,7 @@ final class AutoConnect {
         check(nextHooked != null && nextHooked.startsWith("#!/usr/bin/env node\n\"use strict\";\n" + cjs + "Object."), "goes after \"use strict\"");
         check(next.equals(withLine(nextHooked, null, false)), "removing restores Next's entry exactly");
         Origins.selfCheck();
+        LogPanel.selfCheck();
         System.out.println("ok");
     }
 
